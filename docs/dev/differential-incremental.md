@@ -92,7 +92,7 @@ This keeps incremental prognosis consistent with each stop's own `scheduled_*` v
 
 1. Queue one upsert of the trip update document, keyed by the document ID (`_id` is the trip UUID). It includes `is_complete_stop_sequence` and the nullable `start_time`.
 2. The embedded `stop_events` array is replaced as a whole with the provided stop events, using normalized defaults (`original_stop_id`, `is_implied_schedule_relationship`). `stop_event_count` and `flags` are recomputed.
-3. `is_active` and `created_at` are written only on insert. A cached-ID assignment (`MATCHED_BY_CACHED_ID`) never overwrites the assignment type of an existing document.
+3. `created_at` is written only on insert. `is_active` is written on insert or on an eligible late match. A cached-ID assignment (`MATCHED_BY_CACHED_ID`) never overwrites the assignment type of an existing document.
 
 The upsert is buffered in the current transaction and becomes visible with its commit, see [realtime-storage.md](realtime-storage.md).
 
@@ -100,9 +100,11 @@ The merge and delay-propagation logic lives in `StopEventPropagationService`, or
 
 ## Late Matching of Unmatched Trips
 
-A trip that could not be matched is stored with `trip_id == original_trip_id` and `is_trip_valid = false`. If a later run matches it to a nominal trip, `TripUpdateProcessingService` reuses the stored document of the same data source: the document keeps its `_id`, `trip_id` changes to the matched ID, and `is_trip_valid` becomes true. No delete and re-create happens.
+A trip that could not be matched is stored with `trip_id == original_trip_id` and `is_trip_valid = false`. If a later run matches it to a nominal trip, `TripUpdateProcessingService` reuses the stored document of the same data source: the document keeps its `_id`, `trip_id` changes to the matched ID, and `is_trip_valid` becomes true. An incremental update is merged into a complete baseline before the change; a complete update replaces the stop sequence.
 
-If a document with the matched `trip_id` already exists in addition to the unmatched one, the unmatched document is deleted via `delete_trips_by_trip_ids` and the existing document is updated. The unique index on `trip_id` makes this case necessary. Vehicle positions follow the same matching cycle, but never delete trip updates.
+For a `NO_MATCH_GENERAL` to `MATCHED_BY_INTERMEDIATE_STOPS` transition, matching bypasses the ID cache to establish the assignment type. If the route and all merged stop events are valid, the existing document is activated and the external-to-nominal ID mapping is cached. Warnings do not prevent activation. If the route or a stop event is invalid, this transition is deferred and the original trip ID and assignment type are retained. The invalid-reference policy still applies. Other updates preserve the existing activation status.
+
+If documents with both the original and matched `trip_id` already exist, sync raises an error instead of deleting either document. The matched ID has a unique index, so the collision must be resolved before retrying.
 
 ## Differential Deletion Semantics
 
