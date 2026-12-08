@@ -403,6 +403,7 @@ class StopEventPropagationService:
         """Convert a persisted StopEvent row into a plain dict for merge processing."""
         return {
             "stop_id": event.stop_id,
+            "mapped_stop_id": getattr(event, "mapped_stop_id", event.stop_id),
             "original_stop_id": event.original_stop_id,
             "stop_sequence": event.stop_sequence,
             "arrival_time": event.arrival_time,
