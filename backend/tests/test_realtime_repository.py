@@ -697,6 +697,41 @@ class TestRealtimeRepository(unittest.IsolatedAsyncioTestCase):
         flags = self._written_operation(self.trips)._doc["$set"]["flags"]
         self.assertEqual(flags, ["invalid_reference"])
 
+    async def test_update_trip_update_from_sync_activates_only_on_unmatched_transition(self) -> None:
+        trip_uuid = uuid.uuid4()
+        await self.repository.update_trip_update_from_sync(
+            **_sync_trip_kwargs(
+                trip_uuid=trip_uuid,
+                assignment_type=AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS.value,
+                activate_on_match=True,
+            )
+        )
+        operation = self._written_operation(self.trips)
+        self.assertEqual(operation._filter, {"_id": str(trip_uuid), "data_source_id": 7})
+        self.assertFalse(operation._upsert)
+        fields = operation._doc[0]["$set"]
+        self.assertEqual(fields["assignment_type"], {"$literal": "MATCHED_BY_INTERMEDIATE_STOPS"})
+        self.assertEqual(fields["is_active"], {
+            "$cond": [{"$eq": ["$assignment_type", "NO_MATCH_GENERAL"]}, True, "$is_active"]
+        })
+
+    async def test_update_trip_update_from_sync_rejects_invalid_activation_requests(self) -> None:
+        cases = (
+            {"assignment_type": AssignmentType.MATCHED_BY_START_STOP.value},
+            {"is_trip_valid": False},
+            {"is_route_valid": False},
+            {"stop_events": [{"stop_id": "s1", "is_valid": False}]},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                kwargs = _sync_trip_kwargs(
+                    assignment_type=AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS.value,
+                    activate_on_match=True,
+                )
+                kwargs.update(overrides)
+                with self.assertRaisesRegex(ValueError, "valid intermediate-stop match"):
+                    await self.repository.update_trip_update_from_sync(**kwargs)
+
     async def test_update_trip_update_from_sync_mapped_route_id_falls_back_to_original_route_id(self):
         await self.repository.update_trip_update_from_sync(
             **_sync_trip_kwargs(original_route_id="orig-route", mapped_route_id="")
