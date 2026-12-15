@@ -232,6 +232,9 @@ class TestStopEventPropagationService(unittest.TestCase):
         )
 
         self.assertEqual([event["stop_id"] for event in propagated], ["s1", "sx", "s2"])
+        added_event = propagated[1]
+        self.assertEqual(added_event["schedule_relationship"], "ADDED")
+        self.assertFalse(added_event["is_implied_schedule_relationship"])
 
     def test_added_stops_merge_by_scheduled_times_instead_of_estimates(self):
         base_time = datetime(2026, 8, 1, 8, 0, 0, tzinfo=timezone.utc)
@@ -273,6 +276,9 @@ class TestStopEventPropagationService(unittest.TestCase):
 
         self.assertEqual([event["stop_id"] for event in propagated], ["s1", "sx", "sy", "s2"])
         self.assertEqual([event["schedule_relationship"] for event in propagated[1:3]], ["ADDED", "ADDED"])
+        self.assertTrue(all(event["is_implied_schedule_relationship"] for event in propagated[1:3]))
+        self.assertEqual(propagated[1]["scheduled_arrival_time"], base_time.replace(minute=10))
+        self.assertEqual(propagated[2]["scheduled_departure_time"], base_time.replace(minute=15))
 
     def test_added_stop_uses_estimated_time_when_scheduled_time_is_missing(self):
         base_time = datetime(2026, 8, 1, 8, 0, 0, tzinfo=timezone.utc)

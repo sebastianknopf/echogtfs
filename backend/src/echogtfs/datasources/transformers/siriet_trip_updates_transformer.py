@@ -308,18 +308,6 @@ class SiriEtTripUpdatesTransformer(TripUpdatesTransformerInterface):
                 scheduled_arrival_time = self._parse_datetime(aimed_arrival_text)
                 scheduled_departure_time = self._parse_datetime(aimed_departure_text)
 
-                if arrival_time is None:
-                    arrival_time = self._parse_datetime(aimed_arrival_text)
-
-                if departure_time is None:
-                    departure_time = self._parse_datetime(aimed_departure_text)
-
-                if arrival_time is None and departure_time is not None:
-                    arrival_time = departure_time
-
-                if departure_time is None and arrival_time is not None:
-                    departure_time = arrival_time
-
                 is_canceled = self._parse_bool(
                     self._get_text(call_element.find("siri:Cancellation", self._siri_ns)),
                     default=False,
@@ -354,18 +342,6 @@ class SiriEtTripUpdatesTransformer(TripUpdatesTransformerInterface):
                 scheduled_arrival_time = self._parse_datetime(aimed_arrival_text)
                 scheduled_departure_time = self._parse_datetime(aimed_departure_text)
 
-                if arrival_time is None:
-                    arrival_time = self._parse_datetime(aimed_arrival_text)
-
-                if departure_time is None:
-                    departure_time = self._parse_datetime(aimed_departure_text)
-
-                if arrival_time is None and departure_time is not None:
-                    arrival_time = departure_time
-
-                if departure_time is None and arrival_time is not None:
-                    departure_time = arrival_time
-
                 is_canceled = self._parse_bool(
                     self._get_text(call_element.find("siri:Cancellation", self._siri_ns)),
                     default=False,
@@ -380,6 +356,19 @@ class SiriEtTripUpdatesTransformer(TripUpdatesTransformerInterface):
                     is_added=is_extra_call,
                     has_realtime_data=has_expected_data,
                 )
+
+            if schedule_relationship not in {"ADDED", "SKIPPED"}:
+                if arrival_time is None:
+                    arrival_time = scheduled_arrival_time
+
+                if departure_time is None:
+                    departure_time = scheduled_departure_time
+
+            if arrival_time is None and departure_time is not None:
+                arrival_time = departure_time
+
+            if departure_time is None and arrival_time is not None:
+                departure_time = arrival_time
 
             stop_events.append(
                 {
@@ -479,8 +468,12 @@ class SiriEtTripUpdatesTransformer(TripUpdatesTransformerInterface):
         return latest_timestamp >= now_utc
 
     def _event_timestamp(self, stop_event: dict[str, Any]) -> datetime | None:
-        arrival_time = self._to_utc(stop_event.get("arrival_time"))
-        departure_time = self._to_utc(stop_event.get("departure_time"))
+        arrival_time = self._to_utc(stop_event.get("arrival_time")) or self._to_utc(
+            stop_event.get("scheduled_arrival_time")
+        )
+        departure_time = self._to_utc(stop_event.get("departure_time")) or self._to_utc(
+            stop_event.get("scheduled_departure_time")
+        )
 
         if arrival_time is not None and departure_time is not None:
             return arrival_time if arrival_time <= departure_time else departure_time

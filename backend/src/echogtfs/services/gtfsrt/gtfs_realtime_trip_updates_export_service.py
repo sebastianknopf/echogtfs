@@ -314,10 +314,21 @@ class GtfsRealtimeTripUpdatesExportService(GtfsRealtimeExportInterface):
                 if is_no_data and not defines_full_stop_sequence:
                     continue
 
-                if stop_event.arrival_time is not None:
-                    stop_time_update.arrival.time = self._timestamp_value(stop_event.arrival_time)
+                arrival_time = (
+                    stop_event.arrival_time
+                    if stop_event.arrival_time is not None
+                    else stop_event.scheduled_arrival_time
+                )
+                departure_time = (
+                    stop_event.departure_time
+                    if stop_event.departure_time is not None
+                    else stop_event.scheduled_departure_time
+                )
 
-                if stop_event.departure_time is not None:
-                    stop_time_update.departure.time = self._timestamp_value(stop_event.departure_time)
+                if arrival_time is not None:
+                    stop_time_update.arrival.time = self._timestamp_value(arrival_time)
+
+                if departure_time is not None:
+                    stop_time_update.departure.time = self._timestamp_value(departure_time)
 
         return feed

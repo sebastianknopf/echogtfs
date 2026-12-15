@@ -235,8 +235,15 @@ class StopEventPropagationService:
             for index, event in enumerate(propagated_events):
                 stop_id = self._normalize_stop_id_for_matching(event.get("stop_id"))
                 if stop_id and index not in matched_realtime_indexes:
-                    event["schedule_relationship"] = "ADDED"
-                    event["is_implied_schedule_relationship"] = True
+                    schedule_relationship = str(event.get("schedule_relationship") or "").upper()
+                    if schedule_relationship not in {"ADDED", "SKIPPED"}:
+                        if schedule_relationship == "NO_DATA":
+                            event["arrival_time"] = None
+                            event["departure_time"] = None
+                        event["schedule_relationship"] = "ADDED"
+                        event["is_implied_schedule_relationship"] = True
+                    else:
+                        event.setdefault("is_implied_schedule_relationship", False)
         else:
             propagated_events = [
                 event
@@ -271,8 +278,10 @@ class StopEventPropagationService:
                     "stop_id": str(stop_time.stop_id),
                     "original_stop_id": str(stop_time.stop_id),
                     "stop_sequence": str(stop_time.stop_sequence),
-                    "arrival_time": stop_time.arrival_time,
-                    "departure_time": stop_time.departure_time,
+                    "arrival_time": None if treat_missing_stop_as_canceled_stop else stop_time.arrival_time,
+                    "departure_time": None if treat_missing_stop_as_canceled_stop else stop_time.departure_time,
+                    "scheduled_arrival_time": stop_time.arrival_time,
+                    "scheduled_departure_time": stop_time.departure_time,
                     "schedule_relationship": "SKIPPED" if treat_missing_stop_as_canceled_stop else "NO_DATA",
                     "is_implied_schedule_relationship": bool(treat_missing_stop_as_canceled_stop),
                     "is_valid": True,
