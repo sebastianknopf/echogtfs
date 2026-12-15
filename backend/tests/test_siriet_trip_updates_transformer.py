@@ -232,7 +232,29 @@ class TestSiriEtTripUpdatesTransformer(unittest.TestCase):
         trips = self.transformer.transform({"root": payload})
 
         self.assertEqual(len(trips), 1)
-        self.assertEqual(trips[0]["stop_events"][0]["schedule_relationship"], "ADDED")
+        stop_event = trips[0]["stop_events"][0]
+        self.assertEqual(stop_event["schedule_relationship"], "ADDED")
+        self.assertIsNone(stop_event["arrival_time"])
+        self.assertIsNone(stop_event["departure_time"])
+        self.assertIsNone(stop_event["scheduled_arrival_time"])
+        self.assertIsNotNone(stop_event["scheduled_departure_time"])
+
+    def test_recorded_call_cancellation_keeps_aimed_times_scheduled(self) -> None:
+        payload = self._build_payload(
+            extra_journey="false",
+            complete_sequence="false",
+            call_cancellation="true",
+        )
+
+        trips = self.transformer.transform({"root": payload})
+
+        self.assertEqual(len(trips), 1)
+        stop_event = trips[0]["stop_events"][0]
+        self.assertEqual(stop_event["schedule_relationship"], "SKIPPED")
+        self.assertIsNone(stop_event["arrival_time"])
+        self.assertIsNone(stop_event["departure_time"])
+        self.assertIsNone(stop_event["scheduled_arrival_time"])
+        self.assertIsNotNone(stop_event["scheduled_departure_time"])
 
     def test_start_time_is_none_when_stop_sequence_is_incomplete(self) -> None:
         payload = self._build_payload(extra_journey="false", complete_sequence="false")
@@ -369,6 +391,7 @@ class TestSiriEtTripUpdatesTransformer(unittest.TestCase):
         line_ref: str = "LINE1",
         recorded_call_times: tuple[str, str] | None = None,
         extra_call: str = "false",
+        call_cancellation: str | None = None,
     ) -> ET.Element:
         departure_time = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime(
             "%Y-%m-%dT%H:%M:%S+00:00"
@@ -389,6 +412,7 @@ class TestSiriEtTripUpdatesTransformer(unittest.TestCase):
       <siri:RecordedCall>
         <siri:StopPointRef>STOP1</siri:StopPointRef>
         <siri:AimedDepartureTime>{departure_time}</siri:AimedDepartureTime>
+    {f'<siri:Cancellation>{call_cancellation}</siri:Cancellation>' if call_cancellation is not None else ''}
     <siri:ExtraCall>{extra_call}</siri:ExtraCall>
                 {f'<siri:ExpectedArrivalTime>{expected_arrival_time}</siri:ExpectedArrivalTime>' if expected_arrival_time else ''}
                 {f'<siri:ExpectedDepartureTime>{expected_departure_time}</siri:ExpectedDepartureTime>' if expected_departure_time else ''}

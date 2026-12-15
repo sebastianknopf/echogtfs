@@ -72,6 +72,10 @@ class TestOccurrenceAwareMissingStopPropagation(unittest.TestCase):
         )
         self.assertTrue(implied_skipped["is_implied_schedule_relationship"])
         self.assertEqual(implied_skipped["stop_sequence"], "3")
+        self.assertIsNone(implied_skipped["arrival_time"])
+        self.assertIsNone(implied_skipped["departure_time"])
+        self.assertEqual(implied_skipped["scheduled_arrival_time"], nominal[2].arrival_time)
+        self.assertEqual(implied_skipped["scheduled_departure_time"], nominal[2].departure_time)
 
     def test_reordered_stop_becomes_added_and_nominal_occurrence_becomes_skipped(self):
         nominal = [
@@ -103,6 +107,44 @@ class TestOccurrenceAwareMissingStopPropagation(unittest.TestCase):
         )
         self.assertTrue(
             all(event["is_implied_schedule_relationship"] for event in s2_events)
+        )
+
+    def test_unmatched_no_data_stop_becomes_added_with_only_scheduled_times(self):
+        nominal = [self._nominal("s1", 1), self._nominal("s2", 3)]
+        realtime = [
+            self._event("s1", 1),
+            {
+                "stop_id": "sx",
+                "arrival_time": self.base_time + timedelta(minutes=2),
+                "departure_time": self.base_time + timedelta(minutes=2),
+                "scheduled_arrival_time": self.base_time + timedelta(minutes=2),
+                "scheduled_departure_time": self.base_time + timedelta(minutes=2),
+                "schedule_relationship": "NO_DATA",
+                "is_implied_schedule_relationship": False,
+            },
+            self._event("s2", 3),
+        ]
+
+        propagated = self.service._propagate_trip_update_stop_events(
+            realtime,
+            nominal,
+            treat_unexpected_stop_as_added_stop=True,
+            treat_missing_stop_as_canceled_stop=True,
+            is_complete_stop_sequence=True,
+        )
+
+        added_event = next(event for event in propagated if event["stop_id"] == "sx")
+        self.assertEqual(added_event["schedule_relationship"], "ADDED")
+        self.assertTrue(added_event["is_implied_schedule_relationship"])
+        self.assertIsNone(added_event["arrival_time"])
+        self.assertIsNone(added_event["departure_time"])
+        self.assertEqual(
+            added_event["scheduled_arrival_time"],
+            self.base_time + timedelta(minutes=2),
+        )
+        self.assertEqual(
+            added_event["scheduled_departure_time"],
+            self.base_time + timedelta(minutes=2),
         )
 
     def test_missing_duplicate_occurrence_is_synthesized_as_no_data_when_not_canceled(self):

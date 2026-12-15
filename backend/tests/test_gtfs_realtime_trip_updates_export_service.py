@@ -170,6 +170,8 @@ class TestGtfsRealtimeTripUpdatesExportService(unittest.IsolatedAsyncioTestCase)
             schedule_relationship="NOT_VALID",
             arrival_time=None,
             departure_time=None,
+            scheduled_arrival_time=None,
+            scheduled_departure_time=None,
         )
         trip = self._make_trip(
             schedule_relationship="NOT_VALID",
@@ -233,6 +235,45 @@ class TestGtfsRealtimeTripUpdatesExportService(unittest.IsolatedAsyncioTestCase)
         )
         self.assertEqual(stop_time_updates[1].arrival.time, 1700000300)
         self.assertEqual(stop_time_updates[1].departure.time, 1700000400)
+
+    def test_build_feed_message_falls_back_to_scheduled_times_when_current_times_are_missing(self):
+        stop_events = [
+            SimpleNamespace(
+                stop_id="STOP-1",
+                stop_sequence="1",
+                schedule_relationship="SCHEDULED",
+                arrival_time=1700000100,
+                departure_time=None,
+                scheduled_arrival_time=1700000110,
+                scheduled_departure_time=1700000200,
+            ),
+            SimpleNamespace(
+                stop_id="STOP-2",
+                stop_sequence="2",
+                schedule_relationship="SCHEDULED",
+                arrival_time=None,
+                departure_time=1700000300,
+                scheduled_arrival_time=1700000310,
+                scheduled_departure_time=1700000400,
+            ),
+        ]
+        trip = self._make_trip(stop_events=stop_events)
+
+        with patch.object(
+            GtfsRealtimeTripUpdatesExportService,
+            "_configured_timezone_name",
+            return_value="UTC",
+        ):
+            service = self._make_service()
+
+        with patch("echogtfs.services.gtfsrt.gtfs_realtime_trip_updates_export_service.time.time", return_value=1700000000):
+            feed = service._build_feed_message([trip])
+
+        stop_time_updates = feed.entity[0].trip_update.stop_time_update
+        self.assertEqual(stop_time_updates[0].arrival.time, 1700000100)
+        self.assertEqual(stop_time_updates[0].departure.time, 1700000200)
+        self.assertEqual(stop_time_updates[1].arrival.time, 1700000310)
+        self.assertEqual(stop_time_updates[1].departure.time, 1700000300)
 
     def test_build_feed_message_omits_stop_sequence_when_stop_sequence_incomplete(self):
         trip = self._make_trip(is_complete_stop_sequence=False)

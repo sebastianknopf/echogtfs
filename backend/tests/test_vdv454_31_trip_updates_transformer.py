@@ -429,7 +429,6 @@ class TestVdv454V31TripUpdatesTransformer(unittest.TestCase):
                 _halt(
                     STOP_B,
                     arrival=t0 + timedelta(minutes=5),
-                    arrival_prediction=t0 + timedelta(minutes=5),
                     extra="<Durchfahrt>true</Durchfahrt>",
                 ),
                 _halt(STOP_C, arrival=t0 + timedelta(minutes=9), arrival_prediction=t0 + timedelta(minutes=9)),
@@ -439,6 +438,9 @@ class TestVdv454V31TripUpdatesTransformer(unittest.TestCase):
         events = self._transform(journey)[0]["stop_events"]
 
         self.assertEqual(events[1]["schedule_relationship"], "SKIPPED")
+        self.assertIsNone(events[1]["arrival_time"])
+        self.assertIsNone(events[1]["departure_time"])
+        self.assertEqual(events[1]["scheduled_arrival_time"], t0 + timedelta(minutes=5))
 
     def test_additional_stop_is_added(self) -> None:
         t0 = self.now + timedelta(minutes=10)
@@ -448,7 +450,7 @@ class TestVdv454V31TripUpdatesTransformer(unittest.TestCase):
                 _halt(
                     STOP_B,
                     arrival=t0 + timedelta(minutes=5),
-                    arrival_prediction=t0 + timedelta(minutes=5),
+                    arrival_prediction=t0 + timedelta(minutes=6),
                     extra="<Zusatzhalt>true</Zusatzhalt>",
                 ),
                 _halt(STOP_C, arrival=t0 + timedelta(minutes=9), arrival_prediction=t0 + timedelta(minutes=9)),
@@ -458,6 +460,29 @@ class TestVdv454V31TripUpdatesTransformer(unittest.TestCase):
         events = self._transform(journey)[0]["stop_events"]
 
         self.assertEqual(events[1]["schedule_relationship"], "ADDED")
+        self.assertEqual(events[1]["arrival_time"], t0 + timedelta(minutes=6))
+        self.assertEqual(events[1]["scheduled_arrival_time"], t0 + timedelta(minutes=5))
+
+    def test_additional_stop_without_prediction_only_has_scheduled_times(self) -> None:
+        t0 = self.now + timedelta(minutes=10)
+        journey = _ist_fahrt(
+            halts=[
+                _halt(STOP_A, departure=t0, departure_prediction=t0),
+                _halt(
+                    STOP_B,
+                    arrival=t0 + timedelta(minutes=5),
+                    extra="<Zusatzhalt>true</Zusatzhalt>",
+                ),
+                _halt(STOP_C, arrival=t0 + timedelta(minutes=9), arrival_prediction=t0 + timedelta(minutes=9)),
+            ]
+        )
+
+        events = self._transform(journey)[0]["stop_events"]
+
+        self.assertEqual(events[1]["schedule_relationship"], "ADDED")
+        self.assertIsNone(events[1]["arrival_time"])
+        self.assertIsNone(events[1]["departure_time"])
+        self.assertEqual(events[1]["scheduled_arrival_time"], t0 + timedelta(minutes=5))
 
     def test_additional_stop_in_additional_trip_is_not_added(self) -> None:
         journey = self._complete_journey(flags="<Zusatzfahrt>true</Zusatzfahrt>")
