@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import unittest
 import uuid
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 from echogtfs.enum.gtfsrt import AssignmentType
@@ -18,6 +19,236 @@ from _realtimeprocessing_test_support import _SystemRepositoryStub, _RealtimeRep
 from echogtfs.services.realtimeprocessing.trip_update_processing_service import TripUpdateProcessingService
 
 class TestTripUpdateProcessingService(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _upgrade_case() -> tuple[
+        _SystemRepositoryStub, _RealtimeRepositoryStub, _GtfsRepositoryStub,
+        TripUpdateProcessingService, SimpleNamespace, dict[str, Any]
+    ]:
+        repository = _SystemRepositoryStub()
+        realtime_repository = _RealtimeRepositoryStub()
+        gtfs_repository = _GtfsRepositoryStub()
+        gtfs_repository.list_gtfs_entity_ids = AsyncMock(
+            return_value={"agency": set(), "route": {"r1"}, "stop": {"s1", "s2"}, "trip": {"nominal"}}
+        )
+        scheduled = datetime(2026, 8, 1, 8, 0, tzinfo=timezone.utc)
+        trip = SimpleNamespace(
+            id=uuid.uuid4(), data_source_id=2, trip_id="external", original_trip_id="external",
+            assignment_type=AssignmentType.NO_MATCH_GENERAL.value, is_active=False,
+            is_complete_stop_sequence=True, start_time="08:00:00",
+            scheduled_start_time=scheduled, scheduled_end_time=scheduled,
+            scheduled_start_stop_id="s1", scheduled_end_stop_id="s2",
+        )
+        realtime_repository.list_trips_for_data_source = AsyncMock(return_value=[trip])
+        realtime_repository.list_trips_by_ids = AsyncMock(return_value=[trip])
+
+        async def list_by_trip_ids(trip_ids: list[str]) -> list[SimpleNamespace]:
+            return [trip] if "external" in trip_ids else []
+
+        realtime_repository.list_trips_by_trip_ids = AsyncMock(side_effect=list_by_trip_ids)
+        realtime_repository.list_stop_events_for_trip = AsyncMock(return_value=[
+            SimpleNamespace(
+                stop_id=stop_id, mapped_stop_id="mapped-s1" if index == 1 else stop_id,
+                original_stop_id=stop_id,
+                stop_sequence=str(index), arrival_time=scheduled, departure_time=scheduled,
+                scheduled_arrival_time=scheduled, scheduled_departure_time=scheduled,
+                schedule_relationship="ADDED" if index == 1 else "SCHEDULED",
+                is_implied_schedule_relationship=index == 1, is_valid=True,
+            )
+            for index, stop_id in enumerate(("s1", "s2"), 1)
+        ])
+        processor = make_processor(TripUpdateProcessingService, {})
+        processor._caching_service = SimpleNamespace(put_trip_id=AsyncMock(), pop_trip_id=AsyncMock())
+        processor._matching_service = SimpleNamespace(
+            match=AsyncMock(return_value=("nominal", AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS))
+        )
+        processor._identifier_mapping_service = SimpleNamespace(
+            initialize=AsyncMock(), get_loaded_mapping_count=lambda: 0, apply_mapping=lambda entity: entity,
+        )
+        record = {
+            "trip_id": "external", "start_time": None, "start_date": "20260801",
+            "route_id": "r1", "is_complete_stop_sequence": False,
+            "stop_events": [{
+                "stop_id": "s2", "stop_sequence": "2",
+                "arrival_time": scheduled, "departure_time": scheduled,
+            }],
+        }
+        return repository, realtime_repository, gtfs_repository, processor, trip, record
+
+    async def test_incremental_intermediate_match_upgrades_existing_complete_trip(self) -> None:
+        repository, realtime, gtfs, processor, trip, record = self._upgrade_case()
+        result = await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [record])
+
+        self.assertEqual(result, {"added": 0, "updated": 1, "deleted": 0})
+        kwargs = realtime.update_trip_update_from_sync.await_args.kwargs
+        self.assertEqual(kwargs["trip_uuid"], trip.id)
+        self.assertEqual(kwargs["trip_id"], "nominal")
+        self.assertEqual(kwargs["original_trip_id"], "external")
+        self.assertEqual(kwargs["assignment_type"], AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS.value)
+        self.assertTrue(kwargs["activate_on_match"])
+        self.assertTrue(kwargs["is_complete_stop_sequence"])
+        self.assertEqual(kwargs["scheduled_start_time"], trip.scheduled_start_time)
+        self.assertEqual(kwargs["start_time"], trip.start_time)
+        self.assertEqual([event["stop_id"] for event in kwargs["stop_events"]], ["s1", "s2"])
+        self.assertTrue(kwargs["stop_events"][0]["is_implied_schedule_relationship"])
+        self.assertEqual(kwargs["stop_events"][0]["mapped_stop_id"], "mapped-s1")
+        realtime.list_stop_events_for_trip.assert_awaited_once_with("external")
+        realtime.delete_trips_by_trip_ids.assert_not_awaited()
+        processor._caching_service.put_trip_id.assert_awaited_once_with("external", "nominal")
+        self.assertFalse(processor._matching_service.match.await_args.kwargs["use_cache"])
+
+    async def test_full_intermediate_match_replaces_stop_sequence_without_recreating_trip(self) -> None:
+        repository, realtime, gtfs, processor, trip, record = self._upgrade_case()
+        record["is_complete_stop_sequence"] = True
+        record["start_time"] = "09:00:00"
+        await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [record])
+        kwargs = realtime.update_trip_update_from_sync.await_args.kwargs
+        self.assertEqual(kwargs["trip_uuid"], trip.id)
+        self.assertEqual([event["stop_id"] for event in kwargs["stop_events"]], ["s2"])
+        self.assertEqual(kwargs["start_time"], "09:00:00")
+        self.assertTrue(kwargs["activate_on_match"])
+        realtime.list_stop_events_for_trip.assert_not_awaited()
+
+    async def test_other_matches_do_not_activate_existing_trips(self) -> None:
+        for old_type, new_type in (
+            (AssignmentType.NO_MATCH_GENERAL, AssignmentType.MATCHED_BY_START_STOP),
+            (AssignmentType.NO_MATCH_AMBIGUOUS_TRIP, AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS),
+        ):
+            with self.subTest(old_type=old_type, new_type=new_type):
+                repository, realtime, gtfs, processor, trip, record = self._upgrade_case()
+                trip.assignment_type = old_type.value
+                processor._matching_service.match = AsyncMock(return_value=("nominal", new_type))
+                await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [record])
+                self.assertFalse(realtime.update_trip_update_from_sync.await_args.kwargs["activate_on_match"])
+
+    async def test_invalid_result_defers_intermediate_upgrade(self) -> None:
+        for invalid in ("route", "incoming_stop", "retained_stop", "discarded_stop"):
+            with self.subTest(invalid=invalid):
+                repository, realtime, gtfs, processor, trip, record = self._upgrade_case()
+                repository.get_data_source_invalid_reference_policy = AsyncMock(
+                    return_value=InvalidReferencePolicy.KEEP_OBJECT_DISABLED
+                )
+                if invalid == "route":
+                    record["route_id"] = "invalid"
+                elif invalid in ("incoming_stop", "discarded_stop"):
+                    record["stop_events"][0]["stop_id"] = "invalid"
+                    if invalid == "discarded_stop":
+                        repository.get_data_source_invalid_reference_policy = AsyncMock(
+                            return_value=InvalidReferencePolicy.DISCARD_INVALID
+                        )
+                else:
+                    realtime.list_stop_events_for_trip.return_value[0].is_valid = False
+                await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [record])
+                kwargs = realtime.update_trip_update_from_sync.await_args.kwargs
+                self.assertEqual(kwargs["trip_uuid"], trip.id)
+                self.assertEqual(kwargs["trip_id"], "external")
+                self.assertEqual(kwargs["assignment_type"], AssignmentType.NO_MATCH_GENERAL.value)
+                self.assertFalse(kwargs["activate_on_match"])
+                self.assertFalse(kwargs["is_trip_valid"])
+                processor._caching_service.put_trip_id.assert_not_awaited()
+
+    async def test_match_collision_fails_without_deleting_either_trip(self) -> None:
+        repository, realtime, gtfs, processor, trip, record = self._upgrade_case()
+        target = SimpleNamespace(id=uuid.uuid4(), trip_id="nominal", data_source_id=3)
+
+        async def list_by_trip_ids(trip_ids: list[str]) -> list[SimpleNamespace]:
+            return [trip] if "external" in trip_ids else [target]
+
+        realtime.list_trips_by_trip_ids = AsyncMock(side_effect=list_by_trip_ids)
+        with self.assertRaisesRegex(ValueError, "both trip updates already exist"):
+            await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [record])
+        realtime.delete_trips_by_trip_ids.assert_not_awaited()
+        realtime.update_trip_update_from_sync.assert_not_awaited()
+
+    async def test_full_then_incremental_match_in_one_batch_uses_saved_baseline(self) -> None:
+        repository, realtime, gtfs, processor, _, record = self._upgrade_case()
+        realtime.list_trips_for_data_source = AsyncMock(return_value=[])
+        state: dict[str, Any] = {}
+
+        async def list_by_ids(ids: list[uuid.UUID]) -> list[SimpleNamespace]:
+            trip = state.get("trip")
+            return [trip] if trip is not None and trip.id in ids else []
+
+        async def list_by_trip_ids(ids: list[str]) -> list[SimpleNamespace]:
+            trip = state.get("trip")
+            return [trip] if trip is not None and trip.trip_id in ids else []
+
+        async def write_trip(**kwargs: Any) -> None:
+            if "trip" not in state:
+                state["trip"] = SimpleNamespace(
+                    id=kwargs["trip_uuid"], data_source_id=kwargs["source_id"],
+                    trip_id=kwargs["trip_id"], original_trip_id=kwargs["original_trip_id"],
+                    assignment_type=kwargs["assignment_type"], is_active=kwargs["is_active_on_create"],
+                    is_complete_stop_sequence=kwargs["is_complete_stop_sequence"],
+                    start_time=kwargs["start_time"],
+                    scheduled_start_time=kwargs["scheduled_start_time"],
+                    scheduled_end_time=kwargs["scheduled_end_time"],
+                    scheduled_start_stop_id=kwargs["scheduled_start_stop_id"],
+                    scheduled_end_stop_id=kwargs["scheduled_end_stop_id"],
+                )
+                state["events"] = [
+                    SimpleNamespace(
+                        stop_id=event["stop_id"], mapped_stop_id=event["mapped_stop_id"],
+                        original_stop_id=event["original_stop_id"], stop_sequence=event["stop_sequence"],
+                        arrival_time=event.get("arrival_time"), departure_time=event.get("departure_time"),
+                        scheduled_arrival_time=event.get("scheduled_arrival_time"),
+                        scheduled_departure_time=event.get("scheduled_departure_time"),
+                        schedule_relationship=event.get("schedule_relationship", "SCHEDULED"),
+                        is_implied_schedule_relationship=event["is_implied_schedule_relationship"],
+                        is_valid=event["is_valid"],
+                    )
+                    for event in kwargs["stop_events"]
+                ]
+
+        realtime.list_trips_by_ids = AsyncMock(side_effect=list_by_ids)
+        realtime.list_trips_by_trip_ids = AsyncMock(side_effect=list_by_trip_ids)
+        realtime.list_stop_events_for_trip = AsyncMock(side_effect=lambda _: state["events"])
+        realtime.update_trip_update_from_sync = AsyncMock(side_effect=write_trip)
+        processor._matching_service.match = AsyncMock(side_effect=[
+            (None, AssignmentType.NO_MATCH_GENERAL),
+            ("nominal", AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS),
+        ])
+        full = {**record, "is_complete_stop_sequence": True, "start_time": "08:00:00",
+                "stop_events": [{"stop_id": "s1"}, {"stop_id": "s2"}]}
+        result = await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [full, record])
+        self.assertEqual(result, {"added": 1, "updated": 1, "deleted": 0})
+        kwargs = realtime.update_trip_update_from_sync.await_args.kwargs
+        self.assertEqual(kwargs["trip_uuid"], state["trip"].id)
+        self.assertEqual([event["stop_id"] for event in kwargs["stop_events"]], ["s1", "s2"])
+        self.assertTrue(kwargs["is_complete_stop_sequence"])
+        self.assertTrue(kwargs["activate_on_match"])
+
+    async def test_repeated_newly_matched_trip_reloads_original_id_alias(self) -> None:
+        repository, realtime, gtfs, processor, _, record = self._upgrade_case()
+        realtime.list_trips_for_data_source = AsyncMock(return_value=[])
+        realtime.list_trips_by_trip_ids = AsyncMock(return_value=[])
+        state: dict[str, Any] = {}
+
+        async def list_by_ids(ids: list[uuid.UUID]) -> list[SimpleNamespace]:
+            trip = state.get("trip")
+            return [trip] if trip is not None and trip.id in ids else []
+
+        async def write_trip(**kwargs: Any) -> None:
+            if "trip" not in state:
+                state["trip"] = SimpleNamespace(
+                    id=kwargs["trip_uuid"], data_source_id=kwargs["source_id"],
+                    trip_id=kwargs["trip_id"], original_trip_id=kwargs["original_trip_id"],
+                    assignment_type=kwargs["assignment_type"], is_active=kwargs["is_active_on_create"],
+                    is_complete_stop_sequence=kwargs["is_complete_stop_sequence"],
+                    start_time=kwargs["start_time"],
+                )
+
+        realtime.list_trips_by_ids = AsyncMock(side_effect=list_by_ids)
+        realtime.update_trip_update_from_sync = AsyncMock(side_effect=write_trip)
+        processor._matching_service.match = AsyncMock(side_effect=[
+            ("nominal", AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS),
+            ("nominal", AssignmentType.MATCHED_BY_CACHED_ID),
+        ])
+        full = {**record, "is_complete_stop_sequence": True, "start_time": "08:00:00"}
+        result = await processor.sync_records(repository, realtime, gtfs, 2, "Demo", [full, full])
+        self.assertEqual(result, {"added": 1, "updated": 1, "deleted": 0})
+        self.assertEqual(realtime.update_trip_update_from_sync.await_args.kwargs["trip_uuid"], state["trip"].id)
+        self.assertFalse(realtime.update_trip_update_from_sync.await_args.kwargs["activate_on_match"])
+
     async def test_sync_trip_update_records_upserts_trip_updates(self):
         repository = _SystemRepositoryStub()
         realtime_repository = _RealtimeRepositoryStub()

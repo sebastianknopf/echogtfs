@@ -285,8 +285,9 @@ class RealtimeRepositoryInterface(ABC):
         scheduled_start_time: datetime | None = None,
         scheduled_end_time: datetime | None = None,
         is_complete_stop_sequence: bool = True,
+        activate_on_match: bool = False,
     ) -> str:
-        """Create or update one synchronized trip update and replace stop event records."""
+        """Create or update a trip, optionally activating an unmatched trip during matching."""
         raise NotImplementedError
 
     @abstractmethod

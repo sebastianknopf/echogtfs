@@ -17,6 +17,23 @@ from echogtfs.services.matching.matching_service import MatchingService
 
 
 class TestMatchingService(unittest.IsolatedAsyncioTestCase):
+    async def test_match_can_bypass_cache_to_determine_assignment_type(self) -> None:
+        scheduled = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+        repository = SimpleNamespace(
+            find_trip_ids_by_match_properties=AsyncMock(return_value=["nominal"]),
+            get_gtfs_trip_with_stop_times=AsyncMock(return_value=SimpleNamespace(
+                stop_times=[SimpleNamespace(stop_id="de:123:stop:platform", departure_time=scheduled)]
+            )),
+        )
+        cache = SimpleNamespace(get_trip_id=AsyncMock(return_value="cached"))
+        service = MatchingService(repository, cache)
+        result = await service.match(
+            trip_id="external", route_id="r1", use_cache=False, is_complete_stop_sequence=False,
+            scheduled_intermediate_stops=[("de:123:stop", scheduled)],
+        )
+        self.assertEqual(result, ("nominal", AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS))
+        cache.get_trip_id.assert_not_awaited()
+
     async def test_match_returns_cached_trip_id_without_querying_repository(self):
         repository = SimpleNamespace(find_trip_ids_by_match_properties=AsyncMock(return_value=["T1"]))
         caching_service = SimpleNamespace(

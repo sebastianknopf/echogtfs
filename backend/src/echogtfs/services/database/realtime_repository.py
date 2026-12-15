@@ -971,11 +971,12 @@ class RealtimeRepository(MongoRepositoryBase, RealtimeRepositoryInterface):
         scheduled_start_time: datetime | None = None,
         scheduled_end_time: datetime | None = None,
         is_complete_stop_sequence: bool = True,
+        activate_on_match: bool = False,
     ) -> str:
         """Queue the upsert of one synchronized trip update, replacing its embedded stop events.
 
-        is_active and created_at are only set on creation. A cached-id assignment never overwrites
-        the assignment type of an existing trip.
+        is_active and created_at are only set on creation, except for an eligible match.
+        A cached-id assignment never overwrites the assignment type of an existing trip.
         """
         now = self._now()
         event_docs = [self._stop_event_document(item) for item in stop_events]
@@ -1011,14 +1012,36 @@ class RealtimeRepository(MongoRepositoryBase, RealtimeRepositoryInterface):
         else:
             on_insert["assignment_type"] = self._text(assignment_type)
 
-        await self.write(
-            TRIP_UPDATES_COLLECTION,
-            UpdateOne(
+        if activate_on_match:
+            if (
+                assignment_type != AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS
+                or not is_trip_valid
+                or not is_route_valid
+                or any(not event["is_valid"] for event in event_docs)
+            ):
+                raise ValueError("Trip activation requires a valid intermediate-stop match")
+            
+            update_fields = {key: {"$literal": value} for key, value in fields.items()}
+            update_fields["is_active"] = {
+                "$cond": [
+                    {"$eq": ["$assignment_type", AssignmentType.NO_MATCH_GENERAL.value]},
+                    True,
+                    "$is_active",
+                ]
+            }
+            
+            operation = UpdateOne(
+                {"_id": str(trip_uuid), "data_source_id": source_id},
+                [{"$set": update_fields}],
+            )
+        else:
+            operation = UpdateOne(
                 {"$or": [{"_id": str(trip_uuid)}, {"trip_id": trip_id}]},
                 {"$set": fields, "$setOnInsert": {**on_insert, "_id": str(trip_uuid)}},
                 upsert=True,
-            ),
-        )
+            )
+
+        await self.write(TRIP_UPDATES_COLLECTION, operation)
 
         return "upserted"
 

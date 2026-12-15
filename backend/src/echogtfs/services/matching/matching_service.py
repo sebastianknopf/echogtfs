@@ -37,12 +37,14 @@ class MatchingService(MatchingServiceInterface):
         scheduled_intermediate_stops: list[tuple[str, datetime]] | None = None,
         is_complete_stop_sequence: bool = True,
         intermediate_stop_sample_size: int = 3,
+        use_cache: bool = True,
     ) -> tuple[str | None, AssignmentType]:
         """Return one matched GTFS trip ID with the assignment type describing the match."""
 
-        cached_trip_id = await self._caching_service.get_trip_id(trip_id)
-        if cached_trip_id is not None:
-            return cached_trip_id, AssignmentType.MATCHED_BY_CACHED_ID
+        if use_cache:
+            cached_trip_id = await self._caching_service.get_trip_id(trip_id)
+            if cached_trip_id is not None:
+                return cached_trip_id, AssignmentType.MATCHED_BY_CACHED_ID
 
         if route_id is None:
             return None, AssignmentType.NO_MATCH_GENERAL

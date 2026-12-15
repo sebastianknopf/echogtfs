@@ -193,6 +193,14 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
             is_complete_stop_sequence = bool(record.get("is_complete_stop_sequence", True))
             schedule_relationship = str(record.get("schedule_relationship", "SCHEDULED") or "SCHEDULED").upper()
 
+            previous_uuid = existing_trip_uuid_by_trip_id.get(str(record.get("trip_id") or ""))
+            if previous_uuid is not None and previous_uuid in processed_trip_uuids:
+                refreshed_trips = await realtime_repository.list_trips_by_ids([previous_uuid])
+                if not refreshed_trips:
+                    raise RuntimeError(f"Previously synchronized trip {previous_uuid} could not be found")
+                
+                existing_trips[previous_uuid] = refreshed_trips[0]
+
             original_route_id = str(record.get("route_id") or "")
             mapped_trip = self._identifier_mapping_service.apply_mapping(
                 {
@@ -244,6 +252,14 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
             scheduled_end_stop_id = match_inputs["scheduled_end_stop_id"]
 
             if not is_new_trip and not trip_reference_is_valid:
+                previous_trip = existing_trips.get(existing_trip_uuid_by_trip_id.get(original_trip_id))
+                use_cache = not (
+                    previous_trip is not None
+                    and previous_trip.data_source_id == source_id
+                    and getattr(previous_trip, "assignment_type", None) == AssignmentType.NO_MATCH_GENERAL.value
+                    and previous_trip.trip_id == original_trip_id
+                )
+                
                 matched_trip_id, matched_assignment_type = await self._matching_service.match(
                     trip_id=derived_trip_id,
                     route_id=str(mapped_trip.get("route_id") or "") or None,
@@ -251,6 +267,7 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
                     **match_inputs,
                     is_complete_stop_sequence=is_complete_stop_sequence,
                     intermediate_stop_sample_size=self.MAX_INTERMEDIATE_STOP_SAMPLE_SIZE,
+                    use_cache=use_cache,
                 )
 
                 if matched_trip_id is not None:
@@ -279,8 +296,15 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
 
                 if persisted_trip_uuid is None and can_reuse_unmatched:
                     persisted_trip_uuid = unmatched_trip_uuid
-                elif unmatched_trip_uuid is not None and persisted_trip_uuid != unmatched_trip_uuid:
-                    await realtime_repository.delete_trips_by_trip_ids([original_trip_id])
+                elif (
+                    unmatched_trip is not None
+                    and unmatched_trip.trip_id == original_trip_id
+                    and persisted_trip_uuid != unmatched_trip_uuid
+                ):
+                    raise ValueError(
+                        f"Cannot match trip {original_trip_id!r} to {resolved_trip_id!r}: "
+                        "both trip updates already exist"
+                    )
 
             if persisted_trip_uuid is None:
                 persisted_trip_uuid = self._make_unique_id(resolved_trip_id, source_name)
@@ -394,6 +418,27 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
             if should_skip_trip:
                 continue
 
+            is_intermediate_upgrade = (
+                existing_trip_model is not None
+                and existing_trip_model.data_source_id == source_id
+                and getattr(existing_trip_model, "trip_id", None) == original_trip_id
+                and getattr(existing_trip_model, "assignment_type", None) == AssignmentType.NO_MATCH_GENERAL.value
+                and matched_assignment_type == AssignmentType.MATCHED_BY_INTERMEDIATE_STOPS
+                and matched_trip_id is not None
+            )
+            
+            activate_on_match = (
+                is_intermediate_upgrade
+                and route_is_valid
+                and not has_invalid_stop_reference
+            )
+            
+            if is_intermediate_upgrade and not activate_on_match:
+                resolved_trip_id = original_trip_id
+                assignment_type = AssignmentType.NO_MATCH_GENERAL.value
+                trip_reference_is_valid = False
+                matched_trip_id = None
+
             if existing_trip:
                 is_active_on_create = bool(existing_trips[persisted_trip_uuid].is_active)
             else:
@@ -411,6 +456,7 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
                 existing_trip_ids.add(persisted_trip_uuid)
 
             existing_trip_uuid_by_trip_id[str(resolved_trip_id)] = persisted_trip_uuid
+            existing_trip_uuid_by_trip_id[original_trip_id] = persisted_trip_uuid
             processed_trip_uuids.add(persisted_trip_uuid)
 
             await realtime_repository.update_trip_update_from_sync(
@@ -443,6 +489,7 @@ class TripUpdateProcessingService(RealtimeProcessingServiceBase):
                 scheduled_start_time=persist_scheduled_start_time,
                 scheduled_end_time=persist_scheduled_end_time,
                 is_complete_stop_sequence=persist_is_complete_stop_sequence,
+                activate_on_match=activate_on_match,
             )
 
             if (

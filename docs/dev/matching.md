@@ -21,10 +21,11 @@ match(
     scheduled_intermediate_stops: list[tuple[str, datetime]] | None = None,
     is_complete_stop_sequence: bool = True,
     intermediate_stop_sample_size: int = 3,
+    use_cache: bool = True,
 ) -> tuple[str | None, AssignmentType]:
 ```
 
-The result is one GTFS trip ID when exactly one valid match is found. Cache hits are returned immediately. No exception is raised for missing, invalid, or ambiguous matches.
+The result is one GTFS trip ID when exactly one valid match is found. Cache hits are returned immediately unless `use_cache` is false. No exception is raised for missing, invalid, or ambiguous matches.
 
 The `AssignentType` is returned for a technical description of the matching result.
 
@@ -39,7 +40,7 @@ The service caches a result only after either matching stage returns exactly one
 
 ## Cache Lookup and Preconditions
 
-The cache is queried first with the external `trip_id`. A cache hit returns the cached GTFS trip ID without a repository query.
+Unless `use_cache` is false, the cache is queried first with the external `trip_id`. A cache hit returns the cached GTFS trip ID without a repository query. Trip-update late matching bypasses the cache when the assignment method must be established; see [differential-incremental.md](differential-incremental.md).
 
 After a cache miss, `route_id` is required. If it is `None`, matching returns `None` without querying the repository.
 
