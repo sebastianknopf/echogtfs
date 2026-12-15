@@ -302,15 +302,6 @@ class Vdv454V31TripUpdatesTransformer(TripUpdatesTransformerInterface):
 
             has_realtime_data = predicted_arrival_time is not None or predicted_departure_time is not None
 
-            arrival_time = predicted_arrival_time or scheduled_arrival_time
-            departure_time = predicted_departure_time or scheduled_departure_time
-
-            if arrival_time is None and departure_time is not None:
-                arrival_time = departure_time
-
-            if departure_time is None and arrival_time is not None:
-                departure_time = arrival_time
-
             is_pass_through = self._parse_bool(self._child_text(halt, "Durchfahrt"), default=False)
             is_extra_call = self._parse_bool(self._child_text(halt, "Zusatzhalt"), default=False)
 
@@ -322,6 +313,19 @@ class Vdv454V31TripUpdatesTransformer(TripUpdatesTransformerInterface):
                 schedule_relationship = "NO_DATA"
             else:
                 schedule_relationship = "SCHEDULED"
+
+            if schedule_relationship in {"ADDED", "SKIPPED"}:
+                arrival_time = predicted_arrival_time
+                departure_time = predicted_departure_time
+            else:
+                arrival_time = predicted_arrival_time or scheduled_arrival_time
+                departure_time = predicted_departure_time or scheduled_departure_time
+
+            if arrival_time is None and departure_time is not None:
+                arrival_time = departure_time
+
+            if departure_time is None and arrival_time is not None:
+                departure_time = arrival_time
 
             stop_events.append(
                 {
@@ -388,8 +392,12 @@ class Vdv454V31TripUpdatesTransformer(TripUpdatesTransformerInterface):
         return latest_timestamp >= now_utc
 
     def _event_timestamp(self, stop_event: dict[str, Any]) -> datetime | None:
-        arrival_time = self._to_utc(stop_event.get("arrival_time"))
-        departure_time = self._to_utc(stop_event.get("departure_time"))
+        arrival_time = self._to_utc(stop_event.get("arrival_time")) or self._to_utc(
+            stop_event.get("scheduled_arrival_time")
+        )
+        departure_time = self._to_utc(stop_event.get("departure_time")) or self._to_utc(
+            stop_event.get("scheduled_departure_time")
+        )
 
         if arrival_time is not None and departure_time is not None:
             return min(arrival_time, departure_time)
