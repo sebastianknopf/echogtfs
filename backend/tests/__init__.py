@@ -1,8 +1,11 @@
 """Backend unittest package for discovery from the backend root."""
 
+import logging
 import os
 import tempfile
 import warnings
+
+logging.getLogger().addHandler(logging.NullHandler())
 
 warnings.filterwarnings(
     "ignore",
